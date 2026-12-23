@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import {
   apply,
   chunkMarkdownText,
+  composeInbound,
   isSilenceReply,
   normalizeConfig,
   resolveCredentials,
@@ -170,6 +171,79 @@ test('upsertPatchRow replaces one row without touching the others', () => {
   const appended = upsertPatchRow('- id: other\n  config: {}\n', 'qgent', { mode: 'queue' })
   assert.ok(appended.startsWith('- id: other'))
   assert.ok(appended.includes('mode: "queue"'))
+})
+
+test('composeInbound keeps the sender on attachment-only group messages', async () => {
+  const config = normalizeConfig({ requireMention: false })
+  const log = { warn() {} }
+  const download = async () => ({ path: 'D:/media/report.pdf', bytes: 2048 })
+  const file = await composeInbound({
+    message: {
+      messageId: 'm1',
+      content: '',
+      attachments: [{ content_type: 'file', filename: 'report.pdf', url: 'https://example.com/report.pdf' }],
+    },
+    state: { mention: { wasMentioned: false } },
+    scope: 'group',
+    label: '张三',
+    senderId: 'ABCDEF',
+    text: '',
+    config,
+    log,
+    download,
+  })
+  assert.ok(file.startsWith('<@ABCDEF> 张三\n'), file)
+  assert.ok(file.includes('[对方发来的文件]'))
+  assert.ok(file.includes('- file: D:/media/report.pdf (2.0KB)'), file)
+  const mentioned = await composeInbound({
+    message: {
+      messageId: 'm2',
+      content: '',
+      attachments: [{ content_type: 'image/png', filename: 'shot.png', url: 'https://example.com/shot.png' }],
+    },
+    state: { mention: { wasMentioned: true } },
+    scope: 'group',
+    label: '李四',
+    senderId: '123456',
+    text: '',
+    config,
+    log,
+    download: async () => ({ path: 'D:/media/shot.png', bytes: 512 }),
+  })
+  assert.ok(mentioned.startsWith('<@123456> 李四 (@你)\n'), mentioned)
+  assert.ok(mentioned.includes('- image: D:/media/shot.png (512B)'), mentioned)
+  const voice = await composeInbound({
+    message: {
+      messageId: 'm3',
+      content: '',
+      attachments: [{ content_type: 'voice', asr_refer_text: '帮我看看这个文件' }],
+    },
+    state: { mention: { wasMentioned: false } },
+    scope: 'group',
+    label: '王五',
+    senderId: '999999',
+    text: '',
+    config,
+    log,
+  })
+  assert.equal(voice, '<@999999> 王五\n[语音] 帮我看看这个文件')
+  const withText = await composeInbound({
+    message: {
+      messageId: 'm4',
+      content: '看看这个',
+      attachments: [{ content_type: 'file', filename: 'report.pdf', url: 'https://example.com/report.pdf' }],
+    },
+    state: { mention: { wasMentioned: false } },
+    scope: 'group',
+    label: '张三',
+    senderId: 'ABCDEF',
+    text: '看看这个',
+    config,
+    log,
+    download,
+  })
+  assert.ok(withText.startsWith('<@ABCDEF> 张三: 看看这个\n'), withText)
+  assert.ok(withText.includes('[对方发来的文件]'), withText)
 })
 
 let failed = 0

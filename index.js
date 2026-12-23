@@ -653,23 +653,42 @@ function stripSelfMention(text, message, mentioned) {
   return value
 }
 
-async function composeInbound({ message, state, scope, label, senderId, text, config, log }) {
+export async function composeInbound({ message, state, scope, label, senderId, text, config, log, download = downloadOne }) {
   const lines = []
   const mentioned = state?.mention?.wasMentioned === true
   const quote = state?.quote
-  if (quote !== undefined && typeof quote.text === 'string' && quote.text.trim() !== '') {
-    lines.push('[引用]', quote.text.trim(), '[当前]')
+  const quoteText = quote !== undefined && typeof quote.text === 'string' ? quote.text.trim() : ''
+  if (quoteText !== '') {
+    lines.push('[引用]', quoteText, '[当前]')
   }
   // The bot's own mention marker is noise: `(@你)` already says the message was
   // addressed to it. Markers naming other people stay — they are identities.
   const body = stripSelfMention(text, message, mentioned).trim()
+  // Attachments are resolved before the header is written: a message that is
+  // only a file/image/voice has no body text, and the sender header must still
+  // be emitted or the agent has no idea who sent it.
+  const attachments = Array.isArray(message.attachments) ? message.attachments : []
+  const voices = attachments.filter(item => attachmentKind(item.content_type) === 'voice')
+  const media = []
+  if (config.media.enabled) {
+    const maxBytes = config.media.maxMB * 1024 * 1024
+    for (const item of attachments) {
+      if (attachmentKind(item.content_type) === 'voice') continue
+      const downloaded = await download(item, maxBytes, log)
+      if (downloaded !== undefined) media.push({ kind: attachmentKind(item.content_type), ...downloaded })
+    }
+  }
+  const voiceTexts = voices
+    .map(voice => (typeof voice.asr_refer_text === 'string' ? voice.asr_refer_text.trim() : ''))
+    .filter(value => value !== '')
   const who = `<@${senderId}>`
+  const hasPayload = media.length > 0 || voiceTexts.length > 0
   if (body !== '') {
     // Groups carry the sender's stable openid in the platform's own mention
     // syntax: nicknames change, this does not.
     lines.push(scope === 'group' ? `${who} ${label}${mentioned ? ' (@你)' : ''}: ${body}` : body)
-  } else if (mentioned) {
-    lines.push(`${who} ${label} (@你)`)
+  } else if (scope === 'group' && (mentioned || hasPayload || quoteText !== '')) {
+    lines.push(`${who} ${label}${mentioned ? ' (@你)' : ''}`)
   }
   const history = Array.isArray(state?.history) ? state.history : []
   const previous = history.filter(item => item?.messageId !== message.messageId)
@@ -684,25 +703,11 @@ async function composeInbound({ message, state, scope, label, senderId, text, co
       lines.push(`<@${item.senderId}> ${name}: ${String(item.content ?? '').trim()}`)
     }
   }
-  const attachments = Array.isArray(message.attachments) ? message.attachments : []
-  const voices = attachments.filter(item => attachmentKind(item.content_type) === 'voice')
-  const media = []
-  if (config.media.enabled) {
-    const maxBytes = config.media.maxMB * 1024 * 1024
-    for (const item of attachments) {
-      if (attachmentKind(item.content_type) === 'voice') continue
-      const downloaded = await downloadOne(item, maxBytes, log)
-      if (downloaded !== undefined) media.push({ kind: attachmentKind(item.content_type), ...downloaded })
-    }
-  }
   if (media.length > 0) {
     lines.push('', '[对方发来的文件]')
     for (const item of media) lines.push(`- ${item.kind}: ${item.path} (${formatBytes(item.bytes)})`)
   }
-  for (const voice of voices) {
-    const asr = typeof voice.asr_refer_text === 'string' ? voice.asr_refer_text.trim() : ''
-    if (asr !== '') lines.push(`[语音] ${asr}`)
-  }
+  for (const asr of voiceTexts) lines.push(`[语音] ${asr}`)
   return lines.length === 0 ? '' : lines.join('\n')
 }
 
